@@ -30,6 +30,7 @@ jobs:
       SPARK_DRIVER_MEMORY: ${{ vars.SPARK_DRIVER_MEMORY || '3g' }}
       SPARK_EXECUTOR_MEMORY: ${{ vars.SPARK_EXECUTOR_MEMORY || '3g' }}
       SPARK_SHUFFLE_PARTITIONS: ${{ vars.SPARK_SHUFFLE_PARTITIONS || '200' }}
+      DAT535_CACHE_RUNTIME_VERSION: ${{ vars.DAT535_CACHE_RUNTIME_VERSION || '' }}
 
     steps:
       - name: Checkout code
@@ -42,12 +43,12 @@ jobs:
       - name: Run Production Pipeline
         env:
           DAT535_OUTPUT_DIR: ${{ steps.output-dir.outputs.dir }}
+          DAT535_REUSE_UPSTREAM: '1'
         run: |
           source ~/spark-env/bin/activate
           test -d "$HM_DATASET_DIR" || { echo "::error::Dataset directory does not exist: $HM_DATASET_DIR"; exit 1; }
           test -f "$HM_DATASET_DIR/transactions_train.parquet" -o -f "$HM_DATASET_DIR/transactions_train.csv" || { echo "::error::transactions_train source is missing"; exit 1; }
-          mkdir -p "$DAT535_OUTPUT_DIR"
-          python -m py_compile hm_common.py hm_bronze.py hm_silver.py hm_gold.py hm_medallion_pipeline.py run_pipeline.py
+          python -m py_compile hm_common.py hm_bronze.py hm_silver.py hm_gold.py hm_medallion_pipeline.py hm_reuse.py run_pipeline.py
           SPARK_DRIVER_MEMORY=512m SPARK_EXECUTOR_MEMORY=512m SPARK_SHUFFLE_PARTITIONS=2 \
             PYSPARK_SUBMIT_ARGS='--driver-memory 512m pyspark-shell' \
             python -m unittest discover -s tests -v
@@ -83,4 +84,5 @@ jobs:
           echo "| Pipeline | H&M medallion |" >> $GITHUB_STEP_SUMMARY
           echo "| Triggered by | ${{ github.actor }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Branch | ${{ github.ref_name }} |" >> $GITHUB_STEP_SUMMARY
-          cat "${{ steps.output-dir.outputs.dir }}/quality/github-${{ github.run_id }}-${{ github.run_attempt }}.json" >> "$GITHUB_STEP_SUMMARY"
+          python -c 'import json, pathlib, sys; root = pathlib.Path(sys.argv[1]); ready = json.loads((root / "_READY.json").read_text()); print((root / ready["quality_report"]).read_text())' \
+            "${{ steps.output-dir.outputs.dir }}" >> "$GITHUB_STEP_SUMMARY"

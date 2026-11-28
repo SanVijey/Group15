@@ -19,7 +19,7 @@ import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 
 from pyspark.sql import DataFrame
 from py4j.protocol import Py4JError
@@ -98,7 +98,10 @@ class HMMedallionPipeline(PipelineContext):
                     f"Bronze articles missing in {self.output_dir}; gold inventory needs the article catalog"
                 )
 
-    def run(self, stages: tuple[str, ...] = STAGES) -> Dict[str, DataFrame]:
+    def run(
+        self, stages: tuple[str, ...] = STAGES, quality_report: Optional[str] = None,
+        on_success: Optional[Callable[[], None]] = None,
+    ) -> Dict[str, DataFrame]:
         unknown = set(stages) - set(self.STAGES)
         if unknown:
             raise ValueError(f"Unknown pipeline stages: {sorted(unknown)}")
@@ -107,6 +110,7 @@ class HMMedallionPipeline(PipelineContext):
         with (self.output_dir / "_run.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             ready = self.output_dir / "_READY.json"
+            (self.output_dir / "_reuse.json").unlink(missing_ok=True)
             # Any rerun of any stage invalidates the published state until
             # gold completes again against the rebuilt upstream layers.
             ready.unlink(missing_ok=True)
@@ -126,9 +130,17 @@ class HMMedallionPipeline(PipelineContext):
                         "batch_id": self.batch_id,
                         "completed_at": datetime.now(timezone.utc).isoformat(),
                         "gold_tables": list(outputs),
-                        "quality_report": f"quality/{self.batch_id}.json",
+                        "quality_report": quality_report or f"quality/{self.batch_id}.json",
                     }, indent=2) + "\n", encoding="utf-8")
                     temporary.replace(ready)
+                if on_success:
+                    published = False
+                    try:
+                        on_success()
+                        published = True
+                    finally:
+                        if not published:
+                            ready.unlink(missing_ok=True)
                 return outputs
             finally:
                 failed = sys.exc_info()[0] is not None

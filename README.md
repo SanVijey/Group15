@@ -88,6 +88,14 @@ Gold outputs support retail demand and merchandising analysis:
   price, split by sales channel;
 - `customer_segment_preferences`: top product and colour preferences by age
   group and club-member status;
+- `top_articles_by_age_group`: the ten articles with the most transaction
+  rows per age group, including product details, distinct customers and
+  sales days; membership statuses are combined and unknown ages form their
+  own group. Ties are ordered by article ID;
+- `top_articles_by_age_and_audience`: the ten most purchased articles per
+  age group and article `index_group_name`, restricted to `Ladieswear` and
+  `Menswear`. These are article categories, not customer gender; other
+  categories such as `Sport`, `Divided` and `Baby/Children` are excluded;
 - `inventory_velocity`: sales-day, recency, actual final-30-day purchase counts
   and no-recent-sales indicators by article, including never-sold articles;
 - `product_demand_velocity`: observed-demand and recency metrics with
@@ -102,7 +110,9 @@ Gold outputs support retail demand and merchandising analysis:
 Gold is purpose-specific while Silver remains reusable; the interaction-feature
 table is not necessarily small. Daily, recommendation and inventory counts are
 reconciled to Silver, and daily/recommendation spend totals must match exactly.
-The final 30-day window includes the dataset maximum date and the preceding
+Top-ten outputs intentionally omit lower-ranked combinations and cannot be
+reconciled to the full Silver transaction count. The final 30-day window
+includes the dataset maximum date and the preceding
 29 days, not the current calendar date. "Deadstock" is a no-observed-recent-sales
 proxy, not evidence of stock on hand. Source price units must not be presented as
 currency revenue without verifying the source's normalization.
@@ -161,6 +171,32 @@ runs monthly and all workflows upload Bronze, Silver, Gold, rejected records,
 and quality evidence as run artifacts. Configure the self-hosted runner with
 Spark, Java, PySpark, and `HM_DATASET_DIR` before enabling scheduled execution.
 
+Dev pushes and production runs look for compatible, successfully published
+upstream layers in previous run directories for the same environment. They
+copy those layers into a new run directory, keeping prior runs separate:
+
+- If source fingerprints, sample limit, runtime settings and Bronze/Silver
+  code match, reuse Bronze and Silver and rebuild Gold.
+- If only Silver code changed, reuse Bronze and rebuild Silver and Gold.
+- If source fingerprints, Bronze code or the recorded runtime settings changed,
+  rebuild all layers in the new directory. A changed transaction snapshot is
+  therefore never appended to the previous snapshot.
+
+Reused Silver retains its original quality report and lineage; `_READY.json`
+points to that report. `_reuse.json` records compatibility keys and the source
+run. Runs without this metadata, failed runs, and pull-request runs are not
+reusable candidates. Pull requests run all stages in isolation; the scheduled
+workflow continues to run all stages. Manually rerunning a stage invalidates
+that run's reuse metadata. Old outputs require disk space: reuse copies files
+rather than sharing writable data. No automatic cleanup is performed.
+
+Compatibility records PySpark/Python versions and configured Spark settings,
+but cannot detect an in-place replacement of Java or the Spark cluster. Set
+`DAT535_CACHE_RUNTIME_VERSION` to a new value when those installations change.
+Do not modify completed run files manually; reuse assumes published outputs
+remain intact. The first run after enabling reuse must build all layers because
+older runs do not have the necessary compatibility metadata.
+
 The `dev` workflow intentionally processes 100,000 rows per source by default
 so it fits the small self-hosted VM. Set the repository/environment variable
 `HM_DEV_LIMIT_ROWS` to change the development sample size. Full-dataset runs
@@ -193,7 +229,7 @@ monthly on the first day of the month. Open the completed run to download the
 Parquet layers and the JSON quality evidence as artifacts.
 
 Changes should be tested with `python -m py_compile hm_common.py hm_bronze.py
-hm_silver.py hm_gold.py hm_medallion_pipeline.py run_pipeline.py` and the
+hm_silver.py hm_gold.py hm_medallion_pipeline.py hm_reuse.py run_pipeline.py` and the
 synthetic regression suite before deployment:
 
 ```bash
