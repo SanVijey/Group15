@@ -103,6 +103,10 @@ Gold outputs support retail demand and merchandising analysis:
   actual deadstock;
 - `seasonal_trend_performance`: transaction volume and distinct customers/articles
   by year, season, garment group, and colour;
+- `top_seasonal_colours`: the five colours with the most transaction rows
+  per calendar year and season, summed across garment groups. Unknown colours
+  are excluded; ties are ordered alphabetically. Winter groups January,
+  February and December of the same calendar year, not a continuous winter;
 - `customer_engagement`: purchase count, active sales days, distinct articles,
   spend, and first/last purchase date by customer and demographic segment;
 - `recommendation_features`: customer/article interaction and spend features.
@@ -110,7 +114,7 @@ Gold outputs support retail demand and merchandising analysis:
 Gold is purpose-specific while Silver remains reusable; the interaction-feature
 table is not necessarily small. Daily, recommendation and inventory counts are
 reconciled to Silver, and daily/recommendation spend totals must match exactly.
-Top-ten outputs intentionally omit lower-ranked combinations and cannot be
+Ranked outputs intentionally omit lower-ranked combinations and cannot be
 reconciled to the full Silver transaction count. The final 30-day window
 includes the dataset maximum date and the preceding
 29 days, not the current calendar date. "Deadstock" is a no-observed-recent-sales

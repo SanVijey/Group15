@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from hm_gold import _top_articles_by_age, _top_articles_by_age_and_audience
+from hm_gold import _top_articles_by_age, _top_articles_by_age_and_audience, _top_seasonal_colours
 from hm_reuse import run_with_reuse
 from hm_medallion_pipeline import (
     ARTICLE_COLUMNS,
@@ -151,6 +151,9 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("top_articles_by_age_and_audience", json.loads((output / "_READY.json").read_text())["gold_tables"])
         seasonal = self.spark.read.parquet(str(output / "gold/seasonal_trend_performance"))
         self.assertEqual(seasonal.filter("season = 'WINTER'").first().transaction_year, 2020)
+        colours = self.spark.read.parquet(str(output / "gold/top_seasonal_colours"))
+        self.assertEqual(colours.count(), 0)  # Fixture articles have unknown colours.
+        self.assertIn("top_seasonal_colours", json.loads((output / "_READY.json").read_text())["gold_tables"])
         demand = self.spark.read.parquet(str(output / "gold/product_demand_velocity"))
         demand_1 = demand.filter("article_id = 1").first()
         self.assertEqual(demand_1.recent_units_30d, 2)
@@ -243,6 +246,37 @@ class PipelineTests(unittest.TestCase):
             9: "AUTUMN",
             12: "WINTER",
         })
+
+    def test_top_seasonal_colours_sums_groups_and_ranks_separately(self):
+        rows = [
+            (2019, "SUMMER", "Tops", colour, count)
+            for colour, count in (("Black", 6), ("Blue", 4), ("Green", 3),
+                                  ("Red", 2), ("White", 1), ("Yellow", 1),
+                                  ("UNKNOWN", 50))
+        ]
+        rows.extend([
+            (2019, "SUMMER", "Trousers", "Blue", 3),
+            (2019, "WINTER", "Tops", "Red", 2),
+            (2020, "SUMMER", "Tops", "White", 1),
+        ])
+        seasonal = self.spark.createDataFrame(rows, [
+            "transaction_year", "season", "garment_group_name",
+            "colour_group_name", "transaction_count",
+        ])
+        result = _top_seasonal_colours(seasonal).collect()
+        summer = sorted(
+            (r for r in result if r.transaction_year == 2019 and r.season == "SUMMER"),
+            key=lambda r: r.colour_rank,
+        )
+        self.assertEqual(
+            [(r.colour_group_name, r.transaction_count) for r in summer],
+            [("Blue", 7), ("Black", 6), ("Green", 3), ("Red", 2), ("White", 1)],
+        )
+        self.assertEqual(
+            {(r.transaction_year, r.season, r.colour_group_name, r.colour_rank)
+             for r in result if (r.transaction_year, r.season) != (2019, "SUMMER")},
+            {(2019, "WINTER", "Red", 1), (2020, "SUMMER", "White", 1)},
+        )
 
     def test_stages_run_independently(self):
         output = self.pipeline.output_dir
