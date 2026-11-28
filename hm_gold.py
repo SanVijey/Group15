@@ -5,7 +5,7 @@ Rebuilds <output-dir>/gold from the materialized Silver layer in the same
 output directory (plus the Bronze article catalog for never-sold coverage);
 the original source dataset is never read. Every Gold table is reconciled
 against Silver totals where applicable after writing, and the run fails on
-any mismatch. Top-ten outputs intentionally exclude lower-ranked rows.
+any mismatch. Ranked outputs intentionally exclude lower-ranked rows.
 
 Requires the silver stage (hm_silver.py) to have completed first.
 Run standalone with: python hm_gold.py [--output-dir ...]
@@ -48,6 +48,19 @@ def _top_articles_by_age(silver: DataFrame) -> DataFrame:
 def _top_articles_by_age_and_audience(silver: DataFrame) -> DataFrame:
     audience = silver.filter(F.col("index_group_name").isin("Ladieswear", "Menswear"))
     return _top_articles_by_group(audience, ["age_group", "index_group_name"])
+
+
+def _top_seasonal_colours(seasonal_trends: DataFrame) -> DataFrame:
+    ranking = Window.partitionBy("transaction_year", "season").orderBy(
+        F.desc("transaction_count"), F.asc("colour_group_name")
+    )
+    return (
+        seasonal_trends.filter(F.col("colour_group_name") != "UNKNOWN")
+        .groupBy("transaction_year", "season", "colour_group_name")
+        .agg(F.sum("transaction_count").alias("transaction_count"))
+        .withColumn("colour_rank", F.row_number().over(ranking))
+        .filter(F.col("colour_rank") <= 5)
+    )
 
 
 class GoldLayer:
@@ -195,6 +208,7 @@ class GoldLayer:
             "inventory_velocity": inventory,
             "product_demand_velocity": product_demand,
             "seasonal_trend_performance": seasonal_trends,
+            "top_seasonal_colours": _top_seasonal_colours(seasonal_trends),
             "customer_engagement": customer_engagement,
             "recommendation_features": recommendations,
             "daily_sales_demand": silver.groupBy("transaction_date", "sales_channel_id").agg(
