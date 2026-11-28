@@ -3,11 +3,14 @@
 import csv
 import json
 import os
+from datetime import date
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from hm_gold import _top_articles_by_age, _top_articles_by_age_and_audience
+from hm_reuse import run_with_reuse
 from hm_medallion_pipeline import (
     ARTICLE_COLUMNS,
     CUSTOMER_COLUMNS,
@@ -40,9 +43,9 @@ class PipelineTests(unittest.TestCase):
         )
         self.pipeline.spark = self.spark
         self.write("articles", ARTICLE_COLUMNS, [
-            {"article_id": "1", "colour_group_name": "  ", "garment_group_name": " Tops "},
+            {"article_id": "1", "colour_group_name": "  ", "garment_group_name": " Tops ", "index_group_name": "Ladieswear"},
             {"article_id": "2"},
-            {"article_id": "3"},
+            {"article_id": "3", "index_group_name": "Menswear"},
         ])
         self.write("customers", CUSTOMER_COLUMNS, [
             {"customer_id": "c1", "age": "25", "club_member_status": " ACTIVE "},
@@ -135,6 +138,17 @@ class PipelineTests(unittest.TestCase):
         ).first()
         self.assertEqual(top.garment_group_name, "Tops")
         self.assertEqual(top.total_units, 2)
+        age_articles = self.spark.read.parquet(str(output / "gold/top_articles_by_age_group"))
+        age_top = age_articles.filter("age_group = '20_29' AND article_rank = 1").first()
+        self.assertEqual((age_top.article_id, age_top.total_units_sold, age_top.sales_days), (1, 2, 1))
+        self.assertIn("top_articles_by_age_group", json.loads((output / "_READY.json").read_text())["gold_tables"])
+        audience_articles = self.spark.read.parquet(str(output / "gold/top_articles_by_age_and_audience"))
+        age_audiences = {
+            (row.index_group_name, row.article_id, row.total_units_sold, row.article_rank)
+            for row in audience_articles.filter("age_group = '20_29'").collect()
+        }
+        self.assertEqual(age_audiences, {("Ladieswear", 1, 2, 1), ("Menswear", 3, 1, 1)})
+        self.assertIn("top_articles_by_age_and_audience", json.loads((output / "_READY.json").read_text())["gold_tables"])
         seasonal = self.spark.read.parquet(str(output / "gold/seasonal_trend_performance"))
         self.assertEqual(seasonal.filter("season = 'WINTER'").first().transaction_year, 2020)
         demand = self.spark.read.parquet(str(output / "gold/product_demand_velocity"))
@@ -156,6 +170,59 @@ class PipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "injected failure"):
                 self.pipeline.run()
         self.assertFalse((output / "_READY.json").exists())
+
+    def test_top_articles_by_age_ranks_and_limits_each_group(self):
+        rows = [
+            ("20_29", article_id, f"Product {article_id}", "T-shirt", "Black",
+             date(2020, 1, 1), f"c{article_id}", "ACTIVE")
+            for article_id in range(1, 13)
+        ]
+        rows.extend([
+            ("20_29", 1, "Product 1", "T-shirt", "Black", date(2020, 1, 2), "other", "PRE-CREATE"),
+            ("UNKNOWN", 99, "Unknown product", "UNKNOWN", "UNKNOWN", date(2020, 1, 2), "missing", "UNKNOWN"),
+        ])
+        silver = self.spark.createDataFrame(rows, [
+            "age_group", "article_id", "prod_name", "product_type_name",
+            "colour_group_name", "transaction_date", "customer_id", "club_member_status",
+        ])
+        result = _top_articles_by_age(silver).collect()
+        twenties = sorted((row for row in result if row.age_group == "20_29"), key=lambda row: row.article_rank)
+        self.assertEqual([row.article_id for row in twenties], list(range(1, 11)))
+        self.assertEqual((twenties[0].total_units_sold, twenties[0].unique_customers, twenties[0].sales_days), (2, 2, 2))
+        self.assertEqual((twenties[0].prod_name, twenties[0].product_type_name, twenties[0].colour_group_name), ("Product 1", "T-shirt", "Black"))
+        unknown = [row for row in result if row.age_group == "UNKNOWN"]
+        self.assertEqual([(row.article_id, row.article_rank) for row in unknown], [(99, 1)])
+
+    def test_top_articles_by_age_and_audience_are_separately_ranked(self):
+        rows = [
+            ("20_29", audience, article_id, f"Product {article_id}", "T-shirt", "Black",
+             date(2020, 1, 1), f"c{article_id}")
+            for audience, offset in (("Ladieswear", 0), ("Menswear", 100))
+            for article_id in range(offset + 1, offset + 13)
+        ]
+        rows.extend([
+            ("30_39", "Menswear", 101, "Product 101", "T-shirt", "Black", date(2020, 1, 1), "c1"),
+            ("20_29", "Sport", 500, "Sport", "Top", "Black", date(2020, 1, 1), "c1"),
+            ("UNKNOWN", "Ladieswear", 1, "Product 1", "T-shirt", "Black", date(2020, 1, 1), "c1"),
+        ])
+        silver = self.spark.createDataFrame(rows, [
+            "age_group", "index_group_name", "article_id", "prod_name", "product_type_name",
+            "colour_group_name", "transaction_date", "customer_id",
+        ])
+        result = _top_articles_by_age_and_audience(silver).collect()
+        for audience, offset in (("Ladieswear", 0), ("Menswear", 100)):
+            group = sorted(
+                (r for r in result if r.age_group == "20_29" and r.index_group_name == audience),
+                key=lambda r: r.article_rank,
+            )
+            self.assertEqual([r.article_id for r in group], list(range(offset + 1, offset + 11)))
+            self.assertEqual([r.article_rank for r in group], list(range(1, 11)))
+        self.assertEqual(
+            {(r.age_group, r.index_group_name, r.article_id, r.article_rank)
+             for r in result if r.age_group != "20_29"},
+            {("30_39", "Menswear", 101, 1), ("UNKNOWN", "Ladieswear", 1, 1)},
+        )
+        self.assertNotIn("Sport", {r.index_group_name for r in result})
 
     def test_season_derivation_covers_all_month_boundaries(self):
         self.write_transactions([
@@ -192,6 +259,55 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue((output / "_READY.json").exists())
         daily = self.spark.read.parquet(str(output / "gold/daily_sales_demand"))
         self.assertEqual(sum(row.transaction_count for row in daily.collect()), 6)
+
+    def test_reuse_rebuilds_gold_with_existing_silver_quality(self):
+        first = self.pipeline
+        second = HMMedallionPipeline(
+            str(self.source), str(self.root / "second"), batch_id="second", master="local[1]"
+        )
+        second.spark = self.spark
+        third = HMMedallionPipeline(
+            str(self.source), str(self.root / "third"), batch_id="third", master="local[1]"
+        )
+        third.spark = self.spark
+        with patch("hm_reuse._keys", return_value=("bronze-key", "silver-key")), \
+                patch.object(first, "create_spark_session", return_value=self.spark), \
+                patch.object(second, "create_spark_session", return_value=self.spark), \
+                patch.object(self.spark, "stop"):
+            run_with_reuse(first)
+            with patch.object(second, "ingest_bronze", side_effect=AssertionError("Bronze reran")), \
+                    patch.object(second, "build_silver", side_effect=AssertionError("Silver reran")):
+                run_with_reuse(second)
+        with patch("hm_reuse._keys", return_value=("bronze-key", "new-silver-key")), \
+                patch.object(third, "create_spark_session", return_value=self.spark), \
+                patch.object(self.spark, "stop"), \
+                patch.object(third, "ingest_bronze", side_effect=AssertionError("Bronze reran")):
+            run_with_reuse(third)
+        ready = json.loads((second.output_dir / "_READY.json").read_text())
+        self.assertEqual(ready["quality_report"], "quality/regression.json")
+        self.assertTrue(json.loads((second.output_dir / ready["quality_report"]).read_text())["quality_passed"])
+        self.assertEqual(json.loads((second.output_dir / "_reuse.json").read_text())["stages_run"], ["gold"])
+        self.assertEqual(self.spark.read.parquet(str(second.output_dir / "gold/daily_sales_demand")).count(), 3)
+        self.assertTrue((first.output_dir / "_READY.json").exists())
+        third_ready = json.loads((third.output_dir / "_READY.json").read_text())
+        self.assertEqual(third_ready["quality_report"], "quality/third.json")
+        self.assertEqual(json.loads((third.output_dir / "_reuse.json").read_text())["stages_run"], ["silver", "gold"])
+
+    def test_failed_publication_callback_revokes_ready_and_reuse(self):
+        output = self.pipeline.output_dir
+        output.mkdir()
+        (output / "_reuse.json").write_text("{}")
+        with patch.object(self.pipeline, "_check_stage_inputs"), \
+                patch.object(self.pipeline, "create_spark_session", return_value=self.spark), \
+                patch.object(self.pipeline, "read_silver"), \
+                patch.object(self.pipeline, "build_gold", return_value={}), \
+                patch.object(self.spark, "stop"):
+            def fail():
+                raise ValueError("input changed")
+            with self.assertRaisesRegex(ValueError, "input changed"):
+                self.pipeline.run(stages=("gold",), on_success=fail)
+        self.assertFalse((output / "_READY.json").exists())
+        self.assertFalse((output / "_reuse.json").exists())
 
     def test_ingestion_retries_and_sample_isolation(self):
         self.pipeline.ingest_bronze()

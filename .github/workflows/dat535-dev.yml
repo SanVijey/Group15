@@ -25,6 +25,7 @@ jobs:
       SPARK_DRIVER_MEMORY: ${{ vars.SPARK_DRIVER_MEMORY || '3g' }}
       SPARK_EXECUTOR_MEMORY: ${{ vars.SPARK_EXECUTOR_MEMORY || '3g' }}
       SPARK_SHUFFLE_PARTITIONS: ${{ vars.SPARK_SHUFFLE_PARTITIONS || '200' }}
+      DAT535_CACHE_RUNTIME_VERSION: ${{ vars.DAT535_CACHE_RUNTIME_VERSION || '' }}
       HM_DEV_LIMIT_ROWS: ${{ vars.HM_DEV_LIMIT_ROWS || '100000' }}
 
     steps:
@@ -40,7 +41,7 @@ jobs:
           source ~/spark-env/bin/activate
           test -d "$HM_DATASET_DIR" || { echo "::error::Dataset directory does not exist: $HM_DATASET_DIR"; exit 1; }
           test -f "$HM_DATASET_DIR/transactions_train.parquet" -o -f "$HM_DATASET_DIR/transactions_train.csv" || { echo "::error::transactions_train source is missing"; exit 1; }
-          python -m py_compile hm_common.py hm_bronze.py hm_silver.py hm_gold.py hm_medallion_pipeline.py run_pipeline.py
+          python -m py_compile hm_common.py hm_bronze.py hm_silver.py hm_gold.py hm_medallion_pipeline.py hm_reuse.py run_pipeline.py
 
       - name: Run synthetic regression tests
         run: |
@@ -52,9 +53,9 @@ jobs:
       - name: Run H&M medallion pipeline
         env:
           DAT535_OUTPUT_DIR: ${{ steps.output-dir.outputs.dir }}
+          DAT535_REUSE_UPSTREAM: ${{ github.event_name != 'pull_request' && '1' || '0' }}
         run: |
           source ~/spark-env/bin/activate
-          mkdir -p "$DAT535_OUTPUT_DIR"
           python "$GITHUB_WORKSPACE/run_pipeline.py" hm \
             --input-dir "$HM_DATASET_DIR" \
             --output-dir "$DAT535_OUTPUT_DIR" \

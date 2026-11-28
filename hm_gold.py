@@ -4,7 +4,8 @@
 Rebuilds <output-dir>/gold from the materialized Silver layer in the same
 output directory (plus the Bronze article catalog for never-sold coverage);
 the original source dataset is never read. Every Gold table is reconciled
-against Silver totals after writing, and the run fails on any mismatch.
+against Silver totals where applicable after writing, and the run fails on
+any mismatch. Top-ten outputs intentionally exclude lower-ranked rows.
 
 Requires the silver stage (hm_silver.py) to have completed first.
 Run standalone with: python hm_gold.py [--output-dir ...]
@@ -19,6 +20,34 @@ from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 
 from hm_common import LOGGER, PipelineContext
+
+
+def _top_articles_by_group(silver: DataFrame, group_columns: list[str]) -> DataFrame:
+    article_window = Window.partitionBy(*group_columns).orderBy(
+        F.desc("total_units_sold"), F.asc("article_id")
+    )
+    return (
+        silver.groupBy(*group_columns, "article_id")
+        .agg(
+            F.max("prod_name").alias("prod_name"),
+            F.max("product_type_name").alias("product_type_name"),
+            F.max("colour_group_name").alias("colour_group_name"),
+            F.count("*").alias("total_units_sold"),
+            F.countDistinct("customer_id").alias("unique_customers"),
+            F.countDistinct("transaction_date").alias("sales_days"),
+        )
+        .withColumn("article_rank", F.row_number().over(article_window))
+        .filter(F.col("article_rank") <= 10)
+    )
+
+
+def _top_articles_by_age(silver: DataFrame) -> DataFrame:
+    return _top_articles_by_group(silver, ["age_group"])
+
+
+def _top_articles_by_age_and_audience(silver: DataFrame) -> DataFrame:
+    audience = silver.filter(F.col("index_group_name").isin("Ladieswear", "Menswear"))
+    return _top_articles_by_group(audience, ["age_group", "index_group_name"])
 
 
 class GoldLayer:
@@ -161,6 +190,8 @@ class GoldLayer:
 
         outputs = {
             "customer_segment_preferences": segment,
+            "top_articles_by_age_group": _top_articles_by_age(silver),
+            "top_articles_by_age_and_audience": _top_articles_by_age_and_audience(silver),
             "inventory_velocity": inventory,
             "product_demand_velocity": product_demand,
             "seasonal_trend_performance": seasonal_trends,
