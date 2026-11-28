@@ -67,6 +67,8 @@ price, and sales channel). The pipeline:
 - removes exact reference duplicates, rejects conflicting values within a
   reference version, and selects the latest ingested version per key;
 - fills missing descriptive attributes with `UNKNOWN` and derives `age_group`;
+- derives `transaction_year`, `transaction_month`, and a northern-hemisphere
+  season (`SPRING`, `SUMMER`, `AUTUMN`, `WINTER`);
 - partitions the reusable `master_transactions` output by transaction date;
 - retains transaction lineage, adds calendar fields and reference-match flags,
   and treats blank text and invalid/out-of-range ages as unknown.
@@ -83,11 +85,18 @@ rejected, so accepted transactions are retained.
 Gold outputs support retail demand and merchandising analysis:
 
 - `daily_sales_demand`: daily transaction count, customers, sales, and average
-  price;
+  price, split by sales channel;
 - `customer_segment_preferences`: top product and colour preferences by age
-  group;
+  group and club-member status;
 - `inventory_velocity`: sales-day, recency, actual final-30-day purchase counts
   and no-recent-sales indicators by article, including never-sold articles;
+- `product_demand_velocity`: observed-demand and recency metrics with
+  `no_recent_sales_30d`, clearly distinguished from physical stock or
+  actual deadstock;
+- `seasonal_trend_performance`: transaction volume and distinct customers/articles
+  by year, season, garment group, and colour;
+- `customer_engagement`: purchase count, active sales days, distinct articles,
+  spend, and first/last purchase date by customer and demographic segment;
 - `recommendation_features`: customer/article interaction and spend features.
 
 Gold is purpose-specific while Silver remains reusable; the interaction-feature
@@ -121,6 +130,28 @@ python run_pipeline.py hm --limit-rows 1000 --output-dir /tmp/hm-smoke
 Use `--batch-id` to label lineage and quality reports. Retry safety is based on
 committed source contents, not the label alone. Outputs
 default to `DAT535_OUTPUT_DIR` or `~/spark-lab-data/hm`.
+
+### Running layers independently
+
+The pipeline code is split per layer: `hm_bronze.py`, `hm_silver.py`, and
+`hm_gold.py` contain the layer implementations (sharing configuration and
+helpers from `hm_common.py`), and `hm_medallion_pipeline.py` orchestrates
+them. Each layer module is directly runnable; the layers communicate through
+the persisted Parquet in the shared `--output-dir`, so the stages chain
+without re-reading the source dataset:
+
+```bash
+python hm_bronze.py --output-dir /tmp/hm-staged   # reads HM_DATASET_DIR once
+python hm_silver.py --output-dir /tmp/hm-staged   # reads bronze/ only
+python hm_gold.py --output-dir /tmp/hm-staged     # reads silver/ and bronze/articles
+```
+
+Bronze skips unchanged source files (same SHA-256 content), so repeated runs do
+not re-ingest the dataset. Silver and Gold never read the dataset directory at
+all. Running a stage out of order fails with an explicit message naming the
+missing upstream layer. Rerunning any stage revokes `_READY.json`; it is
+rewritten only after the gold stage completes and reconciles against Silver.
+`run_pipeline.py hm` still runs all three stages in sequence.
 
 ## Delivery and operations
 
@@ -161,8 +192,9 @@ also be started manually from **Actions > Pipeline > Run workflow** and runs
 monthly on the first day of the month. Open the completed run to download the
 Parquet layers and the JSON quality evidence as artifacts.
 
-Changes should be tested with `python -m py_compile hm_medallion_pipeline.py
-run_pipeline.py` and the synthetic regression suite before deployment:
+Changes should be tested with `python -m py_compile hm_common.py hm_bronze.py
+hm_silver.py hm_gold.py hm_medallion_pipeline.py run_pipeline.py` and the
+synthetic regression suite before deployment:
 
 ```bash
 source ~/spark-env/bin/activate
