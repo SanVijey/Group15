@@ -80,6 +80,16 @@ Silver, valid required fields and exact input/accepted/rejected accounting are
 enforced before Gold. Missing reference matches are flagged and counted, not
 rejected, so accepted transactions are retained.
 
+### Reproducing report results
+
+Open `notebooks/report_results.ipynb` in Jupyter or VS Code using a Python
+environment with pandas, PyArrow, and IPython. Set `CORE_RUN` and
+`RANKINGS_RUN` to completed local output directories, then run all cells.
+The notebook reads existing Parquet and quality files; it does not rerun or
+modify the pipeline. The original production artifact lacks the later age
+rankings, so those require a Gold-only rerun. Verify that both runs use the
+same Silver data before comparing their results.
+
 ### Gold: serve a defined outcome
 
 Gold outputs support retail demand and merchandising analysis:
